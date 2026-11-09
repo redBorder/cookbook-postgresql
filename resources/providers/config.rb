@@ -70,6 +70,17 @@ action :add do
       action [:start, :enable]
     end
 
+    # rb_ingest_vuln_cve_pg.rb (root) reads the redborder DB password from here, in memory only
+    openbao_secret_file 'postgresql-db-redborder' do
+      source 'db_redborder_pass.ctmpl.erb'
+      cookbook 'postgresql'
+      destination '/run/rb-secrets/postgresql/db_redborder_pass'
+      owner 'root'
+      group 'root'
+      mode '0600'
+      action new_resource.openbao ? :add : :remove
+    end
+
     Chef::Log.info('PostgreSQL cookbook has been processed')
   rescue => e
     Chef::Log.error(e.message)
