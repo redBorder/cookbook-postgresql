@@ -7,6 +7,8 @@ action :add do
   begin
     user = new_resource.user
     routes = local_routes
+    openbao = new_resource.openbao
+    pgpass = '/run/rb-secrets/postgresql-rep/pgpass'
 
     dnf_package 'postgresql' do
       action :upgrade
@@ -20,6 +22,24 @@ action :add do
       command '/usr/sbin/useradd -r postgres'
       ignore_failure true
       not_if 'getent passwd postgres'
+    end
+
+    # Password of the replication user rep: libpq (pg_basebackup, the walreceiver, rb_check_postgresql.sh)
+    # reads ~postgres/.pgpass, a link to the agent's file in /run. Before initdb: a joining node needs it to sync.
+    openbao_secret_file 'postgresql-rep' do
+      source 'pgpass.ctmpl.erb'
+      cookbook 'postgresql'
+      destination pgpass
+      owner user
+      group user
+      mode '0600'
+      action openbao ? :add : :remove
+    end
+
+    link '/var/lib/pgsql/.pgpass' do
+      to pgpass
+      action openbao ? :create : :delete
+      only_if { openbao || ::File.symlink?('/var/lib/pgsql/.pgpass') }
     end
 
     unless ::File.exist? '/var/lib/pgsql/data/postgresql.conf'
@@ -45,6 +65,11 @@ action :add do
           if master_ip
             local_ips = `hostname -I`.split
             unless local_ips.include?(master_ip)
+              # The agent restart for pgpass is delayed to the end of the run: the sync needs it now
+              if openbao && !::File.size?(pgpass)
+                system('systemctl restart openbao-agent')
+                30.times { ::File.size?(pgpass) ? break : sleep(1) }
+              end
               system("rb_sync_from_master.sh #{master_ip}")
             end
           end
@@ -53,14 +78,34 @@ action :add do
       end
     end
 
+    # rep was created without a password (rb_configure_leader.sh): give it the one in OpenBao, on the
+    # primary only (replicas get it through WAL). Later changes come from 'rb_openbao rotate db_rep'.
+    ruby_block 'Set the PostgreSQL password of rep' do
+      block do
+        pass = ::File.read(pgpass).strip.split(':', 5).last
+        cmd = Mixlib::ShellOut.new("#{Postgresql::Helper::PSQL} -v ON_ERROR_STOP=1",
+                                   input: "ALTER ROLE rep PASSWORD '#{scram_verifier(pass)}';\n").run_command
+        # no stdout/stderr in the message: psql echoes the failing statement
+        raise "ALTER ROLE rep failed (exit #{cmd.exitstatus})" if cmd.error?
+      end
+      sensitive true
+      ignore_failure true
+      only_if do
+        openbao && ::File.size?(pgpass) &&
+          `#{Postgresql::Helper::PSQL} -c "SELECT pg_is_in_recovery() = false AND rolpassword IS NULL FROM pg_authid WHERE rolname = 'rep'" 2>/dev/null`.strip == 't'
+      end
+    end
+
+    vip = (data_bag_item('rBglobal', 'ipvirtual-internal-postgresql')['ip'] rescue nil)
     template '/var/lib/pgsql/data/pg_hba.conf' do
       source 'pg_hba.conf.erb'
       owner user
       group user
       mode '0644'
       cookbook 'postgresql'
-      variables(routes: routes, user: user)
-      notifies :restart, 'service[postgresql]'
+      variables(routes: routes, user: user, openbao: openbao, method: (hba_password_method if openbao),
+                local_ips: [new_resource.ipaddress, vip].compact.uniq - ['127.0.0.1'])
+      notifies :reload, 'service[postgresql]' # pg_hba.conf needs no restart
     end
 
     service 'postgresql' do

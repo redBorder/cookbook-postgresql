@@ -1,6 +1,17 @@
 #TYPE   DATABASE        USER            CIDR-ADDRESS            METHOD
 host    all             all             127.0.0.1/32            trust
 host    all             all             ::1/128                 trust
+<% if @openbao %>
+# This node's own addresses: only local processes connect from them (master.postgresql.service, the
+# chef-server superuser at install). Every other address must send a password.
+<% @local_ips.each do |ip| %>
+host    all             all             <%= ip %>/32            trust
+<% end %>
+<% @routes.each do |r| %>
+host    all             all             <%= r.to_s %>           <%= @method %>
+host    replication     rep             <%= r.to_s %>           <%= @method %>
+<% end %>
+<% else %>
 <% @routes.each do |r| %>
 host    all             all        <%= r.to_s %>         trust
 host    all             <%= @user %>        <%= r.to_s %>         trust
@@ -8,6 +19,7 @@ host    druid           druid           <%= r.to_s %>         trust
 host    redborder       redborder       <%= r.to_s %>         trust
 host    replication     rep             <%= r.to_s %>         trust
 host    radius          radius          <%= r.to_s %>         trust
+<% end %>
 <% end %>
 <% if !node["redborder"]["manager"].nil? and !node["redborder"]["manager"]["database"].nil? and !node["redborder"]["manager"]["database"]["grant"].nil? %>
 <% node["redborder"]["manager"]["database"]["grant"].each do |x| %>
