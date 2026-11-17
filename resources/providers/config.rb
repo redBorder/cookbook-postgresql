@@ -70,6 +70,15 @@ action :add do
       action [:start, :enable]
     end
 
+    # Existing databases (postgresql.conf is only written at initdb): new passwords as SCRAM-SHA-256, not md5.
+    # Roles keep their old md5 verifier until their password is set again ('rb_openbao rotate').
+    psql = 'psql -h 127.0.0.1 -U postgres -XAt'
+    execute 'Store new PostgreSQL passwords as SCRAM-SHA-256' do
+      command "#{psql} -c \"ALTER SYSTEM SET password_encryption = 'scram-sha-256'\" && #{psql} -c 'SELECT pg_reload_conf()'"
+      only_if "#{psql} -c 'SELECT 1'"
+      not_if "#{psql} -c 'SHOW password_encryption' | grep -qx scram-sha-256"
+    end
+
     # rb_ingest_vuln_cve_pg.rb (root) reads the redborder DB password from here, in memory only
     openbao_secret_file 'postgresql-db-redborder' do
       source 'db_redborder_pass.ctmpl.erb'
