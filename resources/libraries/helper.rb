@@ -16,13 +16,11 @@ module Postgresql
       routes
     end
 
-    # no chef-server roles: they connect from this node's own (trusted) addresses
-    NETWORK_ROLES = %w(redborder druid radius airflow rep).freeze
     PSQL = '/bin/psql -h 127.0.0.1 -U postgres -d postgres -XAtq'.freeze
 
-    # md5 until no network role has an md5 verifier: md5 also accepts SCRAM verifiers
+    # md5 until no role has an md5 verifier: md5 also accepts SCRAM verifiers
     def hba_password_method
-      out = `#{PSQL} -c "SELECT count(*) FROM pg_authid WHERE rolname IN ('#{NETWORK_ROLES.join("','")}') AND rolpassword LIKE 'md5%'" 2>/dev/null`.strip
+      out = `#{PSQL} -c "SELECT count(*) FROM pg_authid WHERE rolpassword LIKE 'md5%'" 2>/dev/null`.strip
       $?.success? && out == '0' ? 'scram-sha-256' : 'md5'
     end
 
