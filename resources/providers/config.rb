@@ -9,6 +9,7 @@ action :add do
     routes = local_routes
     openbao = new_resource.openbao
     pgpass = '/run/rb-secrets/postgresql-rep/pgpass'
+    sync_pending = '/var/lib/pgsql/data/rb_sync_pending'
     rep_pass = -> { (::File.read(pgpass).strip.split(':', 5).last.to_s rescue '').then { |p| p.empty? || p == '<no value>' ? nil : p } }
 
     dnf_package 'postgresql' do
@@ -60,23 +61,26 @@ action :add do
         notifies :restart, 'service[postgresql]'
       end
 
-      ruby_block 'sync_if_not_master' do
-        block do
-          master_ip = find_master_ip
-          if master_ip
-            local_ips = `hostname -I`.split
-            unless local_ips.include?(master_ip)
-              # the delayed agent restart comes too late for the sync
-              if openbao && !rep_pass.call
-                system('systemctl restart openbao-agent')
-                30.times { rep_pass.call ? break : sleep(1) }
-              end
-              system("rb_sync_from_master.sh #{master_ip}")
-            end
-          end
-        end
-        action :run
+      file sync_pending do
+        only_if { (m = find_master_ip) && !`hostname -I`.split.include?(m) }
       end
+    end
+
+    # rb_sync_from_master.sh replaces the data directory, marker included
+    ruby_block 'sync_if_not_master' do
+      block do
+        # the delayed agent restart comes too late for the sync
+        if openbao && !rep_pass.call
+          system('systemctl restart openbao-agent')
+          30.times { rep_pass.call ? break : sleep(1) }
+        end
+        if openbao && !rep_pass.call
+          Chef::Log.warn('PostgreSQL sync postponed: no rep password in pgpass yet')
+        elsif !system("rb_sync_from_master.sh #{find_master_ip}")
+          Chef::Log.error('rb_sync_from_master.sh failed, retrying on the next run')
+        end
+      end
+      only_if { ::File.exist?(sync_pending) && find_master_ip }
     end
 
     # primary only: replicas get it through WAL
