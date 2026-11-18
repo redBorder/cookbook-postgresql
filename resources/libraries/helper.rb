@@ -25,12 +25,17 @@ module Postgresql
     end
 
     # built here so the plain password never reaches the server log
-    def scram_verifier(pass, salt = OpenSSL::Random.random_bytes(16))
-      salted = OpenSSL::KDF.pbkdf2_hmac(pass, salt: salt, iterations: 4096, length: 32, hash: 'sha256')
+    def scram_verifier(pass, salt = OpenSSL::Random.random_bytes(16), iterations = 4096)
+      salted = OpenSSL::KDF.pbkdf2_hmac(pass, salt: salt, iterations: iterations, length: 32, hash: 'sha256')
       client = OpenSSL::HMAC.digest('sha256', salted, 'Client Key')
       server = OpenSSL::HMAC.digest('sha256', salted, 'Server Key')
       b = ->(s) { [s].pack('m0') }
-      "SCRAM-SHA-256$4096:#{b.call(salt)}$#{b.call(OpenSSL::Digest::SHA256.digest(client))}:#{b.call(server)}"
+      "SCRAM-SHA-256$#{iterations}:#{b.call(salt)}$#{b.call(OpenSSL::Digest::SHA256.digest(client))}:#{b.call(server)}"
+    end
+
+    def scram_matches?(verifier, pass)
+      m = /\ASCRAM-SHA-256\$(\d+):([^$]+)\$/.match(verifier) or return false
+      scram_verifier(pass, m[2].unpack1('m'), m[1].to_i) == verifier
     end
 
     def find_master_ip

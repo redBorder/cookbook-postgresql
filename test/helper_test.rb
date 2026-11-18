@@ -11,4 +11,13 @@ class HelperTest < Minitest::Test
                  scram_verifier('secretpass', '0123456789abcdef')
     refute_equal scram_verifier('x'), scram_verifier('x')
   end
+
+  def test_scram_matches
+    v = scram_verifier('secretpass')
+    assert scram_matches?(v, 'secretpass')
+    refute scram_matches?(v, 'other')
+    refute scram_matches?('', 'secretpass')
+    refute scram_matches?('md5abc', 'secretpass')
+    assert scram_matches?(scram_verifier('p', 'saltsaltsaltsalt', 10), 'p')
+  end
 end

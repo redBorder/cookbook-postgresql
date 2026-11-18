@@ -83,22 +83,6 @@ action :add do
       only_if { ::File.exist?(sync_pending) && find_master_ip }
     end
 
-    # primary only: replicas get it through WAL
-    ruby_block 'Set the PostgreSQL password of rep' do
-      block do
-        cmd = Mixlib::ShellOut.new("#{Postgresql::Helper::PSQL} -v ON_ERROR_STOP=1",
-                                   input: "ALTER ROLE rep PASSWORD '#{scram_verifier(rep_pass.call)}';\n").run_command
-        # no output in the message: psql echoes the statement
-        raise "ALTER ROLE rep failed (exit #{cmd.exitstatus})" if cmd.error?
-      end
-      sensitive true
-      ignore_failure true
-      only_if do
-        openbao && rep_pass.call &&
-          `#{Postgresql::Helper::PSQL} -c "SELECT pg_is_in_recovery() = false AND rolpassword IS NULL FROM pg_authid WHERE rolname = 'rep'" 2>/dev/null`.strip == 't'
-      end
-    end
-
     vip = (data_bag_item('rBglobal', 'ipvirtual-internal-postgresql')['ip'] rescue nil)
     template '/var/lib/pgsql/data/pg_hba.conf' do
       source 'pg_hba.conf.erb'
@@ -116,6 +100,23 @@ action :add do
       ignore_failure true
       supports status: true, reload: true, restart: true, enable: true
       action [:start, :enable]
+    end
+
+    # primary only: replicas get it through WAL
+    ruby_block 'Set the PostgreSQL password of rep' do
+      block do
+        cmd = Mixlib::ShellOut.new("#{Postgresql::Helper::PSQL} -v ON_ERROR_STOP=1",
+                                   input: "ALTER ROLE rep PASSWORD '#{scram_verifier(rep_pass.call)}';\n").run_command
+        # no output in the message: psql echoes the statement
+        raise "ALTER ROLE rep failed (exit #{cmd.exitstatus})" if cmd.error?
+      end
+      sensitive true
+      ignore_failure true
+      only_if do
+        next false unless openbao && rep_pass.call
+        out = `#{Postgresql::Helper::PSQL} -c "SELECT 'x' || coalesce(rolpassword, '') FROM pg_authid WHERE rolname = 'rep' AND NOT pg_is_in_recovery()" 2>/dev/null`
+        $?.success? && out.start_with?('x') && !scram_matches?(out.strip[1..], rep_pass.call)
+      end
     end
 
     # postgresql.conf is only written at initdb
