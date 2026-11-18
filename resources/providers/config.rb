@@ -29,6 +29,7 @@ action :add do
       source 'pgpass.ctmpl.erb'
       cookbook 'postgresql'
       destination pgpass
+      selinux_type 'postgresql_var_run_t' # postgres (postgresql_t) cannot read var_run_t: replica sends no password
       owner user
       group user
       mode '0600'
