@@ -103,7 +103,7 @@ action :add do
       mode '0644'
       cookbook 'postgresql'
       variables(routes: routes, user: user, openbao: openbao, method: (hba_password_method if openbao),
-                local_ips: [new_resource.ipaddress, vip].compact.uniq - ['127.0.0.1'])
+                local_ips: ([new_resource.ipaddress, vip].compact.uniq - ['127.0.0.1']) & `hostname -I`.split)
       notifies :reload, 'service[postgresql]'
     end
 
