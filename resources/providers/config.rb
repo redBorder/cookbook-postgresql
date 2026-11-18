@@ -9,6 +9,7 @@ action :add do
     routes = local_routes
     openbao = new_resource.openbao
     pgpass = '/run/rb-secrets/postgresql-rep/pgpass'
+    rep_pass = -> { (::File.read(pgpass).strip.split(':', 5).last.to_s rescue '').then { |p| p.empty? || p == '<no value>' ? nil : p } }
 
     dnf_package 'postgresql' do
       action :upgrade
@@ -66,9 +67,9 @@ action :add do
             local_ips = `hostname -I`.split
             unless local_ips.include?(master_ip)
               # the delayed agent restart comes too late for the sync
-              if openbao && !::File.size?(pgpass)
+              if openbao && !rep_pass.call
                 system('systemctl restart openbao-agent')
-                30.times { ::File.size?(pgpass) ? break : sleep(1) }
+                30.times { rep_pass.call ? break : sleep(1) }
               end
               system("rb_sync_from_master.sh #{master_ip}")
             end
@@ -81,16 +82,15 @@ action :add do
     # primary only: replicas get it through WAL
     ruby_block 'Set the PostgreSQL password of rep' do
       block do
-        pass = ::File.read(pgpass).strip.split(':', 5).last
         cmd = Mixlib::ShellOut.new("#{Postgresql::Helper::PSQL} -v ON_ERROR_STOP=1",
-                                   input: "ALTER ROLE rep PASSWORD '#{scram_verifier(pass)}';\n").run_command
+                                   input: "ALTER ROLE rep PASSWORD '#{scram_verifier(rep_pass.call)}';\n").run_command
         # no output in the message: psql echoes the statement
         raise "ALTER ROLE rep failed (exit #{cmd.exitstatus})" if cmd.error?
       end
       sensitive true
       ignore_failure true
       only_if do
-        openbao && ::File.size?(pgpass) &&
+        openbao && rep_pass.call &&
           `#{Postgresql::Helper::PSQL} -c "SELECT pg_is_in_recovery() = false AND rolpassword IS NULL FROM pg_authid WHERE rolname = 'rep'" 2>/dev/null`.strip == 't'
       end
     end
