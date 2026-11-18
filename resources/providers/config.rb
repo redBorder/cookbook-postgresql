@@ -24,8 +24,7 @@ action :add do
       not_if 'getent passwd postgres'
     end
 
-    # Password of the replication user rep: libpq (pg_basebackup, the walreceiver, rb_check_postgresql.sh)
-    # reads ~postgres/.pgpass, a link to the agent's file in /run. Before initdb: a joining node needs it to sync.
+    # before initdb: a joining node needs rep's password to sync
     openbao_secret_file 'postgresql-rep' do
       source 'pgpass.ctmpl.erb'
       cookbook 'postgresql'
@@ -65,7 +64,7 @@ action :add do
           if master_ip
             local_ips = `hostname -I`.split
             unless local_ips.include?(master_ip)
-              # The agent restart for pgpass is delayed to the end of the run: the sync needs it now
+              # the delayed agent restart comes too late for the sync
               if openbao && !::File.size?(pgpass)
                 system('systemctl restart openbao-agent')
                 30.times { ::File.size?(pgpass) ? break : sleep(1) }
@@ -78,14 +77,13 @@ action :add do
       end
     end
 
-    # rep was created without a password (rb_configure_leader.sh): give it the one in OpenBao, on the
-    # primary only (replicas get it through WAL). Later changes come from 'rb_openbao rotate db_rep'.
+    # primary only: replicas get it through WAL
     ruby_block 'Set the PostgreSQL password of rep' do
       block do
         pass = ::File.read(pgpass).strip.split(':', 5).last
         cmd = Mixlib::ShellOut.new("#{Postgresql::Helper::PSQL} -v ON_ERROR_STOP=1",
                                    input: "ALTER ROLE rep PASSWORD '#{scram_verifier(pass)}';\n").run_command
-        # no stdout/stderr in the message: psql echoes the failing statement
+        # no output in the message: psql echoes the statement
         raise "ALTER ROLE rep failed (exit #{cmd.exitstatus})" if cmd.error?
       end
       sensitive true
@@ -105,7 +103,7 @@ action :add do
       cookbook 'postgresql'
       variables(routes: routes, user: user, openbao: openbao, method: (hba_password_method if openbao),
                 local_ips: [new_resource.ipaddress, vip].compact.uniq - ['127.0.0.1'])
-      notifies :reload, 'service[postgresql]' # pg_hba.conf needs no restart
+      notifies :reload, 'service[postgresql]'
     end
 
     service 'postgresql' do
@@ -115,8 +113,7 @@ action :add do
       action [:start, :enable]
     end
 
-    # Existing databases (postgresql.conf is only written at initdb): new passwords as SCRAM-SHA-256, not md5.
-    # Roles keep their old md5 verifier until their password is set again ('rb_openbao rotate').
+    # postgresql.conf is only written at initdb
     psql = 'psql -h 127.0.0.1 -U postgres -XAt'
     execute 'Store new PostgreSQL passwords as SCRAM-SHA-256' do
       command "#{psql} -c \"ALTER SYSTEM SET password_encryption = 'scram-sha-256'\" && #{psql} -c 'SELECT pg_reload_conf()'"
@@ -124,7 +121,6 @@ action :add do
       not_if "#{psql} -c 'SHOW password_encryption' | grep -qx scram-sha-256"
     end
 
-    # rb_ingest_vuln_cve_pg.rb (root) reads the redborder DB password from here, in memory only
     openbao_secret_file 'postgresql-db-redborder' do
       source 'db_redborder_pass.ctmpl.erb'
       cookbook 'postgresql'

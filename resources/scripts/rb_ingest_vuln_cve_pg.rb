@@ -32,7 +32,6 @@ class CVEDatabase
               .reject(&:empty?)
               .map { |line| line.split(/:\s+/, 2) }
               .to_h
-    # OpenBao installs keep the password out of the data bag: the agent renders it into /run
     pass_file = '/run/rb-secrets/postgresql/db_redborder_pass'
     password = File.exist?(pass_file) ? File.read(pass_file).strip : databag['pass']
     {

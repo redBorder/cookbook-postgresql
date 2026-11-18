@@ -2,8 +2,7 @@
 host    all             all             127.0.0.1/32            trust
 host    all             all             ::1/128                 trust
 <% if @openbao %>
-# This node's own addresses: only local processes connect from them (master.postgresql.service, the
-# chef-server superuser at install). Every other address must send a password.
+# This node's own addresses: local processes only
 <% @local_ips.each do |ip| %>
 host    all             all             <%= ip %>/32            trust
 <% end %>
