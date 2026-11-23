@@ -7,9 +7,7 @@ action :add do
   begin
     user = new_resource.user
     routes = local_routes
-    pgpass = '/run/rb-secrets/postgresql-rep/pgpass'
     sync_pending = '/var/lib/pgsql/data/rb_sync_pending'
-    rep_pass = -> { (::File.read(pgpass).strip.split(':', 5).last.to_s rescue '').then { |p| p.empty? || p == '<no value>' ? nil : p } }
 
     dnf_package 'postgresql' do
       action :upgrade
@@ -29,7 +27,7 @@ action :add do
     openbao_secret_file 'postgresql-rep' do
       source 'pgpass.ctmpl.erb'
       cookbook 'postgresql'
-      destination pgpass
+      destination Postgresql::Helper::REP_PGPASS
       selinux_type 'postgresql_var_run_t' # postgres (postgresql_t) cannot read var_run_t: replica sends no password
       owner user
       group user
@@ -37,7 +35,7 @@ action :add do
     end
 
     link '/var/lib/pgsql/.pgpass' do
-      to pgpass
+      to Postgresql::Helper::REP_PGPASS
     end
 
     unless ::File.exist? '/var/lib/pgsql/data/postgresql.conf'
@@ -64,18 +62,7 @@ action :add do
 
     # rb_sync_from_master.sh replaces the data directory, marker included
     ruby_block 'sync_if_not_master' do
-      block do
-        # the delayed agent restart comes too late for the sync
-        unless rep_pass.call
-          system('systemctl restart openbao-agent')
-          30.times { rep_pass.call ? break : sleep(1) }
-        end
-        if !rep_pass.call
-          Chef::Log.warn('PostgreSQL sync postponed: no rep password in pgpass yet')
-        elsif !system("rb_sync_from_master.sh #{find_master_ip}")
-          Chef::Log.error('rb_sync_from_master.sh failed, retrying on the next run')
-        end
-      end
+      block { sync_from_master(find_master_ip) }
       only_if { ::File.exist?(sync_pending) && find_master_ip }
     end
 
@@ -100,25 +87,16 @@ action :add do
 
     # primary only: replicas get it through WAL
     ruby_block 'Set the PostgreSQL password of rep' do
-      block do
-        cmd = Mixlib::ShellOut.new("#{Postgresql::Helper::PSQL} -v ON_ERROR_STOP=1",
-                                   input: "ALTER ROLE rep PASSWORD '#{scram_verifier(rep_pass.call)}';\n").run_command
-        # no output in the message: psql echoes the statement
-        raise "ALTER ROLE rep failed (exit #{cmd.exitstatus})" if cmd.error?
-      end
+      block { set_rep_password(rep_password) }
       sensitive true
       ignore_failure true
-      only_if do
-        next false unless rep_pass.call
-        out = `#{Postgresql::Helper::PSQL} -c "SELECT 'x' || coalesce(rolpassword, '') FROM pg_authid WHERE rolname = 'rep' AND NOT pg_is_in_recovery()" 2>/dev/null`
-        $?.success? && out.start_with?('x') && !scram_matches?(out.strip[1..], rep_pass.call)
-      end
+      only_if { rep_password && (v = rep_verifier_on_primary) && !scram_matches?(v, rep_password) }
     end
 
     # postgresql.conf is only written at initdb
-    psql = 'psql -h 127.0.0.1 -U postgres -XAt'
+    psql = Postgresql::Helper::PSQL
     execute 'Store new PostgreSQL passwords as SCRAM-SHA-256' do
-      command "#{psql} -c \"ALTER SYSTEM SET password_encryption = 'scram-sha-256'\" && #{psql} -c 'SELECT pg_reload_conf()'"
+      command "#{psql} -c \"ALTER SYSTEM SET password_encryption = 'scram-sha-256'\" -c 'SELECT pg_reload_conf()'"
       only_if "#{psql} -c 'SELECT 1'"
       not_if "#{psql} -c 'SHOW password_encryption' | grep -qx scram-sha-256"
     end
