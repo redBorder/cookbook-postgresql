@@ -7,7 +7,6 @@ action :add do
   begin
     user = new_resource.user
     routes = local_routes
-    openbao = new_resource.openbao
     pgpass = '/run/rb-secrets/postgresql-rep/pgpass'
     sync_pending = '/var/lib/pgsql/data/rb_sync_pending'
     rep_pass = -> { (::File.read(pgpass).strip.split(':', 5).last.to_s rescue '').then { |p| p.empty? || p == '<no value>' ? nil : p } }
@@ -35,13 +34,10 @@ action :add do
       owner user
       group user
       mode '0600'
-      action openbao ? :add : :remove
     end
 
     link '/var/lib/pgsql/.pgpass' do
       to pgpass
-      action openbao ? :create : :delete
-      only_if { openbao || ::File.symlink?('/var/lib/pgsql/.pgpass') }
     end
 
     unless ::File.exist? '/var/lib/pgsql/data/postgresql.conf'
@@ -70,11 +66,11 @@ action :add do
     ruby_block 'sync_if_not_master' do
       block do
         # the delayed agent restart comes too late for the sync
-        if openbao && !rep_pass.call
+        unless rep_pass.call
           system('systemctl restart openbao-agent')
           30.times { rep_pass.call ? break : sleep(1) }
         end
-        if openbao && !rep_pass.call
+        if !rep_pass.call
           Chef::Log.warn('PostgreSQL sync postponed: no rep password in pgpass yet')
         elsif !system("rb_sync_from_master.sh #{find_master_ip}")
           Chef::Log.error('rb_sync_from_master.sh failed, retrying on the next run')
@@ -90,7 +86,7 @@ action :add do
       group user
       mode '0644'
       cookbook 'postgresql'
-      variables(routes: routes, user: user, openbao: openbao, method: (hba_password_method if openbao),
+      variables(routes: routes, method: hba_password_method,
                 local_ips: ([new_resource.ipaddress, vip].compact.uniq - ['127.0.0.1']) & `hostname -I`.split)
       notifies :reload, 'service[postgresql]'
     end
@@ -113,7 +109,7 @@ action :add do
       sensitive true
       ignore_failure true
       only_if do
-        next false unless openbao && rep_pass.call
+        next false unless rep_pass.call
         out = `#{Postgresql::Helper::PSQL} -c "SELECT 'x' || coalesce(rolpassword, '') FROM pg_authid WHERE rolname = 'rep' AND NOT pg_is_in_recovery()" 2>/dev/null`
         $?.success? && out.start_with?('x') && !scram_matches?(out.strip[1..], rep_pass.call)
       end
@@ -134,7 +130,6 @@ action :add do
       owner 'root'
       group 'root'
       mode '0600'
-      action new_resource.openbao ? :add : :remove
     end
 
     Chef::Log.info('PostgreSQL cookbook has been processed')
