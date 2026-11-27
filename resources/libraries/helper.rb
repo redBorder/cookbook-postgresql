@@ -1,3 +1,4 @@
+require 'English'
 require 'openssl'
 
 module Postgresql
@@ -21,7 +22,7 @@ module Postgresql
     # md5 until no role has an md5 verifier: md5 also accepts SCRAM verifiers
     def hba_password_method
       out = `#{PSQL} -c "SELECT count(*) FROM pg_authid WHERE rolpassword LIKE 'md5%'" 2>/dev/null`.strip
-      $?.success? && out == '0' ? 'scram-sha-256' : 'md5'
+      $CHILD_STATUS.success? && out == '0' ? 'scram-sha-256' : 'md5'
     end
 
     # built here so the plain password never reaches the server log
@@ -64,7 +65,7 @@ module Postgresql
     # SCRAM verifier stored on the primary for rep: nil on a replica or without a server
     def rep_verifier_on_primary
       out = `#{PSQL} -c "SELECT 'x' || coalesce(rolpassword, '') FROM pg_authid WHERE rolname = 'rep' AND NOT pg_is_in_recovery()" 2>/dev/null`
-      $?.success? && out.start_with?('x') ? out.strip[1..] : nil
+      $CHILD_STATUS.success? && out.start_with?('x') ? out.strip[1..-1] : nil
     end
 
     def set_rep_password(pass)
