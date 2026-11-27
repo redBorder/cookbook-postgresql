@@ -32,10 +32,12 @@ class CVEDatabase
               .reject(&:empty?)
               .map { |line| line.split(/:\s+/, 2) }
               .to_h
+    pass_file = '/run/rb-secrets/postgresql/db_redborder_pass'
+    password = File.size?(pass_file) ? File.read(pass_file).strip : databag['pass']
     {
       dbname: databag['database'],
       user: databag['username'],
-      password: databag['pass'],
+      password: password,
       host: databag['hostname'],
       port: databag['port'],
     }

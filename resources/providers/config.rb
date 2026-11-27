@@ -7,6 +7,7 @@ action :add do
   begin
     user = new_resource.user
     routes = local_routes
+    sync_pending = '/var/lib/pgsql/data/rb_sync_pending'
 
     dnf_package 'postgresql' do
       action :upgrade
@@ -20,6 +21,21 @@ action :add do
       command '/usr/sbin/useradd -r postgres'
       ignore_failure true
       not_if 'getent passwd postgres'
+    end
+
+    # before initdb: a joining node needs rep's password to sync
+    openbao_secret_file 'postgresql-rep' do
+      source 'pgpass.ctmpl.erb'
+      cookbook 'postgresql'
+      destination Postgresql::Helper::REP_PGPASS
+      selinux_type 'postgresql_var_run_t' # postgres (postgresql_t) cannot read var_run_t: replica sends no password
+      owner user
+      group user
+      mode '0600'
+    end
+
+    link '/var/lib/pgsql/.pgpass' do
+      to Postgresql::Helper::REP_PGPASS
     end
 
     unless ::File.exist? '/var/lib/pgsql/data/postgresql.conf'
@@ -39,18 +55,15 @@ action :add do
         notifies :restart, 'service[postgresql]'
       end
 
-      ruby_block 'sync_if_not_master' do
-        block do
-          master_ip = find_master_ip
-          if master_ip
-            local_ips = `hostname -I`.split
-            unless local_ips.include?(master_ip)
-              system("rb_sync_from_master.sh #{master_ip}")
-            end
-          end
-        end
-        action :run
+      file sync_pending do
+        only_if { (m = find_master_ip) && !`hostname -I`.split.include?(m) }
       end
+    end
+
+    # rb_sync_from_master.sh replaces the data directory, marker included
+    ruby_block 'sync_if_not_master' do
+      block { sync_from_master(find_master_ip) }
+      only_if { ::File.exist?(sync_pending) && find_master_ip }
     end
 
     template '/var/lib/pgsql/data/pg_hba.conf' do
@@ -59,8 +72,9 @@ action :add do
       group user
       mode '0644'
       cookbook 'postgresql'
-      variables(routes: routes, user: user)
-      notifies :restart, 'service[postgresql]'
+      variables(routes: routes, method: hba_password_method,
+                local_ips: `hostname -I`.split.select { |ip| ip.include?('.') } - ['127.0.0.1'])
+      notifies :reload, 'service[postgresql]'
     end
 
     service 'postgresql' do
@@ -68,6 +82,31 @@ action :add do
       ignore_failure true
       supports status: true, reload: true, restart: true, enable: true
       action [:start, :enable]
+    end
+
+    # primary only: replicas get it through WAL
+    ruby_block 'Set the PostgreSQL password of rep' do
+      block { set_rep_password(rep_password) }
+      sensitive true
+      ignore_failure true
+      only_if { rep_password && (v = rep_verifier_on_primary) && !scram_matches?(v, rep_password) }
+    end
+
+    # postgresql.conf is only written at initdb
+    psql = Postgresql::Helper::PSQL
+    execute 'Store new PostgreSQL passwords as SCRAM-SHA-256' do
+      command "#{psql} -c \"ALTER SYSTEM SET password_encryption = 'scram-sha-256'\" -c 'SELECT pg_reload_conf()'"
+      only_if "#{psql} -c 'SELECT 1'"
+      not_if "#{psql} -c 'SHOW password_encryption' | grep -qx scram-sha-256"
+    end
+
+    openbao_secret_file 'postgresql-db-redborder' do
+      source 'db_redborder_pass.ctmpl.erb'
+      cookbook 'postgresql'
+      destination '/run/rb-secrets/postgresql/db_redborder_pass'
+      owner 'root'
+      group 'root'
+      mode '0600'
     end
 
     Chef::Log.info('PostgreSQL cookbook has been processed')
