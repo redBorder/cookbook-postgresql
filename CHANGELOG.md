@@ -1,6 +1,14 @@
 cookbook-postgresql CHANGELOG
 ===============
 
+## 1.0.0
+
+  - Miguel Negrón
+    - [6953522] Merge pull request #37 from redBorder/improvement/#27292_remove_consul
+  - manegron
+    - [6953522] Merge pull request #37 from redBorder/improvement/#27292_remove_consul
+    - [72d3641] Remove consul dependencies
+
 ## 0.5.4
 
   - manegron
