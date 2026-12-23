@@ -1,7 +1,7 @@
 # Cookbook:: postgresql
 # Resource:: config
 
-actions :add, :remove, :register, :deregister
+actions :add, :remove
 default_action :add
 
 attribute :user, kind_of: String, default: 'postgres'
