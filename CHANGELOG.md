@@ -1,6 +1,13 @@
 cookbook-postgresql CHANGELOG
 ===============
 
+## 1.0.1
+
+  - Miguel Negrón
+    - [3ae92b2] Merge pull request #38 from redBorder/feature/sbom
+  - manegron
+    - [3ae92b2] Generate the SBOM and the vulnerability report of each release
+
 ## 1.0.0
 
   - Miguel Negrón
