@@ -1,6 +1,13 @@
 cookbook-postgresql CHANGELOG
 ===============
 
+## 1.0.4
+
+  - Miguel Negrón
+    - [0361f6a] Merge pull request #44 from redBorder/improvement/#28026_cookbook_sbom_deps
+  - manegron
+    - [81b6e87] Add the cookbook dependencies and the installed packages to the SBOM
+
 ## 1.0.3
 
   - Miguel Negrón
